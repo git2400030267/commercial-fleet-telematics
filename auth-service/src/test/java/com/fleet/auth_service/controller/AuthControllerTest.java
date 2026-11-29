@@ -38,12 +38,13 @@ class AuthControllerTest {
     @Test
     void registersHashedPasswordAndReturnsOnlyPublicFields() throws Exception {
         when(repository.existsByUsernameIgnoreCase("operator")).thenReturn(false);
+        when(repository.existsByEmailIgnoreCase("operator@example.com")).thenReturn(false);
         when(passwordEncoder.encode("password123")).thenReturn("bcrypt-hash");
         when(repository.saveAndFlush(any(User.class))).thenAnswer(invocation -> invocation.getArgument(0));
         when(jwtService.generateToken("operator", "USER")).thenReturn("signed-token");
 
         AuthController.AuthResponse response = controller.register(
-                new AuthController.RegistrationRequest("operator", "password123"));
+                new AuthController.RegistrationRequest("Fleet Operator", "Operator@Example.com", "operator", "password123"));
 
         assertEquals("signed-token", response.token());
         assertEquals("operator", response.username());
@@ -53,6 +54,8 @@ class AuthControllerTest {
                 .getAnnotation(ResponseStatus.class).value());
         var saved = org.mockito.ArgumentCaptor.forClass(User.class);
         verify(repository).saveAndFlush(saved.capture());
+        assertEquals("Fleet Operator", saved.getValue().getName());
+        assertEquals("operator@example.com", saved.getValue().getEmail());
         assertEquals("bcrypt-hash", saved.getValue().getPassword());
         assertFalse(new ObjectMapper().writeValueAsString(response).contains("bcrypt-hash"));
     }
@@ -62,7 +65,7 @@ class AuthControllerTest {
         when(repository.existsByUsernameIgnoreCase("operator")).thenReturn(true);
 
         ResponseStatusException exception = assertThrows(ResponseStatusException.class, () ->
-                controller.register(new AuthController.RegistrationRequest("operator", "password123")));
+                controller.register(new AuthController.RegistrationRequest("Fleet Operator", "operator@example.com", "operator", "password123")));
 
         assertEquals(HttpStatus.CONFLICT, exception.getStatusCode());
         var handled = new ApiExceptionHandler().status(exception);
@@ -71,15 +74,29 @@ class AuthControllerTest {
     }
 
     @Test
-    void concurrentDuplicateInsertReturnsConflict() {
+    void existingEmailReturnsConflictWithoutInsert() {
         when(repository.existsByUsernameIgnoreCase("operator")).thenReturn(false);
-        when(passwordEncoder.encode("password123")).thenReturn("bcrypt-hash");
-        when(repository.saveAndFlush(any(User.class)))
-                .thenThrow(new DataIntegrityViolationException("Duplicate entry for username"));
+        when(repository.existsByEmailIgnoreCase("operator@example.com")).thenReturn(true);
 
         ResponseStatusException exception = assertThrows(ResponseStatusException.class, () ->
-                controller.register(new AuthController.RegistrationRequest("operator", "password123")));
+                controller.register(new AuthController.RegistrationRequest("Fleet Operator", "operator@example.com", "operator", "password123")));
 
         assertEquals(HttpStatus.CONFLICT, exception.getStatusCode());
+        verify(repository, never()).saveAndFlush(any(User.class));
+    }
+
+    @Test
+    void concurrentDuplicateInsertReturnsConflict() {
+        when(repository.existsByUsernameIgnoreCase("operator")).thenReturn(false);
+        when(repository.existsByEmailIgnoreCase("operator@example.com")).thenReturn(false);
+        when(passwordEncoder.encode("password123")).thenReturn("bcrypt-hash");
+        when(repository.saveAndFlush(any(User.class)))
+                .thenThrow(new DataIntegrityViolationException("Duplicate entry for email"));
+
+        ResponseStatusException exception = assertThrows(ResponseStatusException.class, () ->
+                controller.register(new AuthController.RegistrationRequest("Fleet Operator", "operator@example.com", "operator", "password123")));
+
+        assertEquals(HttpStatus.CONFLICT, exception.getStatusCode());
+        assertEquals("Email address is already registered", exception.getReason());
     }
 }

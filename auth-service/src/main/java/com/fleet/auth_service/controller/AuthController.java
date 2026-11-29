@@ -41,10 +41,16 @@ public class AuthController {
     @ResponseStatus(HttpStatus.CREATED)
     public AuthResponse register(@Valid @RequestBody RegistrationRequest request) {
         String username = request.username().trim();
+        String email = request.email().trim().toLowerCase(java.util.Locale.ROOT);
         if (repository.existsByUsernameIgnoreCase(username)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Username is already registered");
         }
+        if (repository.existsByEmailIgnoreCase(email)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Email address is already registered");
+        }
         User user = new User();
+        user.setName(request.name().trim());
+        user.setEmail(email);
         user.setUsername(username);
         user.setPassword(passwordEncoder.encode(request.password()));
         user.setRole("USER");
@@ -54,7 +60,9 @@ public class AuthController {
             saved = repository.saveAndFlush(user);
         } catch (DataIntegrityViolationException exception) {
             if (isDuplicateKey(exception)) {
-                throw new ResponseStatusException(HttpStatus.CONFLICT, "Username is already registered");
+                String constraint = duplicateConstraint(exception);
+                String field = constraint.contains("email") ? "Email address" : "Username";
+                throw new ResponseStatusException(HttpStatus.CONFLICT, field + " is already registered");
             }
             throw exception;
         }
@@ -62,21 +70,27 @@ public class AuthController {
     }
 
     private boolean isDuplicateKey(Throwable exception) {
+        return !duplicateConstraint(exception).isEmpty();
+    }
+
+    private String duplicateConstraint(Throwable exception) {
+        StringBuilder messages = new StringBuilder();
         for (Throwable cause = exception; cause != null; cause = cause.getCause()) {
             if (cause instanceof java.sql.SQLException sqlException &&
                     (sqlException.getErrorCode() == 1062 || "23505".equals(sqlException.getSQLState()))) {
-                return true;
+                if (sqlException.getMessage() != null) messages.append(' ').append(sqlException.getMessage());
+                messages.append(" duplicate");
             }
             String message = cause.getMessage();
             if (message != null) {
                 String normalized = message.toLowerCase(java.util.Locale.ROOT);
                 if (normalized.contains("duplicate entry") || normalized.contains("duplicate key") ||
                         normalized.contains("unique constraint")) {
-                    return true;
+                    messages.append(' ').append(normalized);
                 }
             }
         }
-        return false;
+        return messages.toString().toLowerCase(java.util.Locale.ROOT);
     }
 
     @GetMapping("/me")
@@ -85,7 +99,9 @@ public class AuthController {
                 .map(authority -> authority.getAuthority().replaceFirst("^ROLE_", "")).findFirst().orElse("USER"));
     }
 
-    public record RegistrationRequest(@NotBlank @Size(min = 3, max = 80) String username,
+    public record RegistrationRequest(@NotBlank @Size(max = 100) String name,
+                                      @NotBlank @jakarta.validation.constraints.Email @Size(max = 100) String email,
+                                      @NotBlank @Size(min = 3, max = 80) String username,
                                       @NotBlank @Size(min = 8, max = 128) String password) {}
     public record AuthResponse(String token, String username, String role) {}
 }

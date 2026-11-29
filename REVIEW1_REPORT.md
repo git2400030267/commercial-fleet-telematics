@@ -183,9 +183,50 @@ The commands above are documented run instructions, not a successful runtime cla
 2. **What does the Gateway do?** It provides one browser-facing entry point and routes paths to backend services using service discovery.
 3. **How is a password protected?** Auth Service stores a BCrypt hash and compares login credentials with the password encoder.
 4. **How is a JWT checked?** Resource services verify the signature using the configured shared key and parse signed claims, including expiration.
-5. **What is the current authorization limitation?** Tokens identify a subject, but role claims and role-specific policies are not wired into service authorities yet.
+5. **How is authorization separated by role?** JWTs carry the persisted role; resource services map it to Spring authorities and require `ADMIN` for delete operations.
 6. **How does a trip reserve a vehicle?** Trip Service calls Vehicle Service through Feign and uses compare-and-transition availability updates to prevent conflicting assignments.
 7. **How does maintenance affect availability?** In-progress records request an `Under Maintenance` transition; completing or deleting the last in-progress record attempts to restore availability.
 8. **Why are vehicle IDs scalar fields?** Services keep separate persistence models and communicate through APIs; this avoids cross-service database entity coupling. The current schema-level FK constraints still need verification.
-9. **Why avoid running JPA tests before schema review?** Hibernate is set to update the schema on startup, and the database must preserve existing data and structure.
+9. **How were the latest database tests made safe?** They and the restarted services used `ddl-auto=validate`, so Hibernate checked mappings without applying schema updates.
 10. **What evidence is needed for team contribution marks?** Real commits, author attribution, branches, reviewed merges, and task ownership records from the shared repository.
+
+## Full-stack validation update (2026-11-28)
+
+This section supersedes earlier runtime and registration notes above where the results differ.
+
+- **Confirmed registration failure:** read-only inspection of `fleet_management.users` found `name` and `email` are `NOT NULL`; `email` is unique; `username` is nullable and has no unique index. The previous `User` mapping and frontend payload omitted `name` and `email`, causing MySQL to reject registration inserts and the generic exception handler to return 500.
+- **Fix:** Auth maps the existing `name` and `email` columns. Registration now requires and sends both fields, normalizes email, checks existing username/email values, and translates database duplicate-key exceptions to 409. Login still sends only username/password. The response is a public DTO with token/username/role; it does not return the password hash. No schema or data changes were made.
+- **CORS:** only API Gateway now configures CORS. A live preflight to `/auth/register` from `http://localhost:5173` returned 200 and the expected origin/method headers.
+- **Database:** schema and indexes were inspected with read-only information-schema queries. Auth, Vehicle, Trip and Maintenance context tests passed while explicitly overriding `ddl-auto=validate`; the four running JARs also started with `ddl-auto=validate`. No Hibernate schema updates ran.
+- **Builds:** all six backend modules packaged successfully offline from the existing Maven cache. The frontend production build passed (Vite emitted only its main-chunk-size advisory).
+- **Tests:** Service Registry 1/1, Gateway 2/2, Auth 7/7, Vehicle 1/1, Trip 1/1, Maintenance 1/1 — 13 total, all passed. Database-backed context tests used `validate`, and the registry test uses no DB.
+- **Live runtime:** Eureka returned 200 and listed API-GATEWAY, AUTH-SERVICE, VEHICLE-SERVICE, TRIP-SERVICE and MAINTENANCE-SERVICE as UP on their configured ports. Frontend returned 200. Each protected Gateway GET returned 401 without a bearer token, as expected. With a short-lived synthetic signed USER token held only in memory, read-only GETs to `/auth/me`, `/vehicles`, `/trips`, and `/maintenance` each returned 200; response contents were not printed. An incomplete registration request returned 400 before any database insert.
+- **User creation/login:** no live registration or login was attempted, to avoid adding a persistent test account and because no real user credentials were provided. Controller/JWT tests cover registration success, duplicate username/email, duplicate-key handling, password hashing, response secrecy, and token behavior.
+- **Running state:** Eureka, Auth, Vehicle, Trip, Maintenance, Gateway and Vite were left running. Auth/Vehicle/Trip/Maintenance were restarted from the new JARs with schema validation enabled. Maven’s temporary local settings and read-only/API smoke scripts were removed after use.
+- **Remaining data constraint:** the existing database does not enforce a unique username index. Sequential duplicate username attempts return 409 via the application check; cross-instance concurrent duplicate username inserts cannot be guaranteed without a reviewed additive unique constraint. Existing email uniqueness is enforced by the database and mapped to 409.
+- **Git:** this checkout is initialized on `main` with one initial commit (`411464f`). That is genuine repository evidence, but it does not establish individual team contributions or branch/merge history.
+
+### Safe restart commands for the verified configuration
+
+Run each command from the repository root in a separate PowerShell terminal. The `validate` override prevents Hibernate from changing the existing schema.
+
+```powershell
+java -jar .\service-registry\target\service-registry-0.0.1-SNAPSHOT.jar
+java -jar .\auth-service\target\auth-service-0.0.1-SNAPSHOT.jar --spring.jpa.hibernate.ddl-auto=validate --spring.jpa.show-sql=false
+java -jar .\vehicle-service\target\vehicle-service-0.0.1-SNAPSHOT.jar --spring.jpa.hibernate.ddl-auto=validate --spring.jpa.show-sql=false
+java -jar .\trip-service\target\trip-service-0.0.1-SNAPSHOT.jar --spring.jpa.hibernate.ddl-auto=validate --spring.jpa.show-sql=false
+java -jar .\maintenance-service\target\maintenance-service-0.0.1-SNAPSHOT.jar --spring.jpa.hibernate.ddl-auto=validate --spring.jpa.show-sql=false
+java -jar .\api-gateway\target\api-gateway-0.0.1-SNAPSHOT.jar
+Push-Location .\frontend; npm.cmd run dev; Pop-Location
+```
+
+## Breakdown assistance feature update (2026-11-28)
+
+- **Architecture:** Vehicle Service owns timestamped GPS history and latest-position reads. Maintenance Service owns service point records, active-trip breakdown validation, nearest-point calculation, recommendation snapshots, and breakdown reads. It verifies active trip/vehicle assignment through Trip Service. Existing Gateway path rules already route `/vehicles/**` and `/maintenance/**`, so no extra Gateway route was needed.
+- **GPS status:** No vehicle tracker or external GPS feed is integrated. The protected `POST /vehicles/{id}/gps` endpoint accepts positions from an authorized upstream tracker adapter; `source` records the origin. `POST` requires ADMIN. The dashboard explicitly says it uses the latest ingested tracker location and does not simulate coordinates. Missing locations are saved as `GPS_UNAVAILABLE` reports.
+- **Recommendation:** active service points are measured from the latest position using the Haversine formula (mean Earth radius 6371.0088 km). The nearest point name, address, contact, coordinates and distance are stored with the report. If no active points exist, the report is saved with `NO_SERVICE_POINTS`.
+- **Persistence safety:** after checking `information_schema` and confirming none of the feature table names existed, the create-only migration `database/migrations/V1__breakdown_service_recommendations.sql` added `vehicle_gps_positions`, `service_points` and `breakdown_reports`. It contains only `CREATE TABLE IF NOT EXISTS`; no existing table or record was changed. Vehicle and Maintenance Hibernate settings now use `ddl-auto=validate` so startup will not mutate schema.
+- **APIs:** `POST /maintenance/breakdowns`, `GET /maintenance/breakdowns`, `GET/POST /maintenance/service-points`, `PUT/DELETE /maintenance/service-points/{id}`, and `POST/GET /vehicles/{id}/gps` / `GET /vehicles/{id}/gps/latest`. Service point write and GPS ingest operations require ADMIN; reports and reads require JWT authentication. DELETE deactivates a service point rather than removing it.
+- **Frontend:** Overview dashboard lets a signed-in user report one of the six supported issue categories against an active trip, shows service points and recent breakdowns, handles request/loading errors, and links to Google Maps directions when both coordinates are present.
+- **Verification:** all six backend modules packaged offline; all backend test suites passed (18 tests total, including nearest point, Haversine, missing GPS and missing service point). Frontend `npm run build` passed with Vite's existing >500 KB bundle advisory. Database-backed context tests used Hibernate `validate` and passed against MySQL 8.0.46. Live Gateway GETs for breakdowns and service points returned 200, missing GPS returned 404, a USER GPS-ingest attempt returned 403, and a report against a nonexistent trip returned 404 without writing a report. Eureka listed Gateway, Auth, Vehicle, Trip and Maintenance as registered. No live GPS ingestion or positive report was performed, so real tracker operation and a successful persisted recommendation still require a connected source, registered service point and an active trip.
+- **Final verification follow-up:** existing trip data uses `IN_PROGRESS` for an assigned active trip. Breakdown validation initially accepted only `Active`; the backend now normalizes `IN_PROGRESS`, `IN-PROGRESS`, `In Progress` and `Started`, and the dashboard recognizes underscore/hyphen variants. Regression test passed. Current API probes returned 200 with empty service-point/report lists, 404 for missing GPS and invalid trip, 409 for inactive trip, and 403 for USER GPS/service-point writes. No data rows were created for these probes. A successful live recommendation remains unverified because the current trip/vehicle has no test label and no authorized ADMIN session was supplied.

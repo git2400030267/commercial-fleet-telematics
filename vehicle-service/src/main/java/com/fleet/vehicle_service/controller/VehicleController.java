@@ -2,6 +2,8 @@ package com.fleet.vehicle_service.controller;
 
 import com.fleet.vehicle_service.entity.Vehicle;
 import com.fleet.vehicle_service.repository.VehicleRepository;
+import com.fleet.vehicle_service.entity.GpsPosition;
+import com.fleet.vehicle_service.repository.GpsPositionRepository;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import org.springframework.http.HttpStatus;
@@ -14,7 +16,28 @@ import java.util.Locale;
 @RequestMapping("/vehicles")
 public class VehicleController {
     private final VehicleRepository repository;
-    public VehicleController(VehicleRepository repository) { this.repository = repository; }
+    private final GpsPositionRepository gpsRepository;
+    public VehicleController(VehicleRepository repository, GpsPositionRepository gpsRepository) { this.repository = repository; this.gpsRepository = gpsRepository; }
+
+    @PostMapping("/{id}/gps") @ResponseStatus(HttpStatus.CREATED)
+    public GpsPosition recordGpsPosition(@PathVariable Long id, @Valid @RequestBody GpsRequest request) {
+        find(id);
+        GpsPosition position = new GpsPosition();
+        position.setVehicleId(id); position.setLatitude(request.latitude());
+        position.setLongitude(request.longitude()); position.setSource(request.source().trim());
+        return gpsRepository.save(position);
+    }
+
+    @GetMapping("/{id}/gps/latest")
+    public GpsPosition latestGpsPosition(@PathVariable Long id) {
+        find(id);
+        return gpsRepository.findTopByVehicleIdOrderByRecordedAtDescIdDesc(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "No GPS position is available for this vehicle"));
+    }
+
+    public record GpsRequest(@jakarta.validation.constraints.NotNull @jakarta.validation.constraints.DecimalMin("-90.0") @jakarta.validation.constraints.DecimalMax("90.0") Double latitude,
+            @jakarta.validation.constraints.NotNull @jakarta.validation.constraints.DecimalMin("-180.0") @jakarta.validation.constraints.DecimalMax("180.0") Double longitude,
+            @NotBlank @jakarta.validation.constraints.Size(max = 32) String source) {}
 
     @PostMapping @ResponseStatus(HttpStatus.CREATED)
     public Vehicle addVehicle(@Valid @RequestBody Vehicle vehicle) {

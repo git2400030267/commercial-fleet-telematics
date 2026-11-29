@@ -16,9 +16,6 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 import org.springframework.web.filter.OncePerRequestFilter;
-import org.springframework.web.cors.CorsConfiguration;
-import org.springframework.web.cors.CorsConfigurationSource;
-import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 import java.io.IOException;
 import java.util.List;
 
@@ -26,13 +23,8 @@ import java.util.List;
 public class ApiSecurityConfig {
     private final SecretKey key;
     public ApiSecurityConfig(@Value("${security.jwt.secret-base64}") String secret) { key = Keys.hmacShaKeyFor(Decoders.BASE64.decode(secret)); }
-    @Bean CorsConfigurationSource corsConfigurationSource() {
-        CorsConfiguration cors = new CorsConfiguration(); cors.setAllowedOrigins(List.of("http://localhost:5173"));
-        cors.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")); cors.setAllowedHeaders(List.of("Authorization", "Content-Type")); cors.setAllowCredentials(true);
-        UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource(); source.registerCorsConfiguration("/**", cors); return source;
-    }
     @Bean SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
-        http.csrf(c -> c.disable()).cors(c -> {}).authorizeHttpRequests(a -> a.requestMatchers("/actuator/health").permitAll()
+        http.csrf(c -> c.disable()).authorizeHttpRequests(a -> a.requestMatchers("/actuator/health").permitAll()
                 .requestMatchers(org.springframework.http.HttpMethod.DELETE, "/trips/**").hasRole("ADMIN").anyRequest().authenticated())
             .exceptionHandling(e -> e.accessDeniedHandler((req, res, ex) -> { res.setStatus(403); res.setContentType("application/json"); res.getWriter().write("{\"status\":403,\"error\":\"Forbidden\",\"message\":\"Administrator role required\"}"); }))
             .addFilterBefore(new OncePerRequestFilter() {

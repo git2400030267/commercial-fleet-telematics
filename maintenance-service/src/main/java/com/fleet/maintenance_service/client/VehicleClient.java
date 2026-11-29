@@ -16,6 +16,9 @@ public interface VehicleClient {
     @GetMapping("/vehicles/{id}")
     Map<String, Object> getVehicle(@PathVariable("id") Long id);
 
+    @GetMapping("/vehicles/{id}/gps/latest")
+    Map<String, Object> latestGps(@PathVariable("id") Long id);
+
     @PutMapping("/vehicles/{id}")
     Map<String, Object> updateVehicle(@PathVariable("id") Long id, @RequestBody Map<String, Object> vehicle);
 
